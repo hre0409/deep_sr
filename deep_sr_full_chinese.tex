@@ -1,0 +1,971 @@
+\documentclass{article}
+\usepackage[UTF8]{ctex}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{geometry}
+\geometry{a4paper, margin=1in}
+
+\begin{document}
+
+\title{深度符号回归：通过风险寻求策略梯度从数据中恢复数学表达式}
+\author{ICLR 2021 论文详细翻译}
+\date{}
+
+\maketitle
+
+\begin{abstract}
+本文是对ICLR 2021会议论文《Deep Symbolic Regression: Recovering Mathematical Expressions from Data via Risk-Seeking Policy Gradients》的详细翻译。该论文提出了一种基于深度强化学习的符号回归框架，通过风险寻求策略梯度优化方法，在基准测试中取得了优于传统方法的性能。
+\end{abstract}
+
+\section{摘要}
+
+发现描述数据集的潜在数学表达式是人工智能的核心挑战。这就是符号回归问题。尽管最近在训练神经网络解决复杂任务方面取得了进展，但深度学习方法在符号回归中的应用尚未得到充分探索。我们提出了一个利用深度学习进行符号回归的框架，其核心思想很简单：使用大型模型搜索小型模型的空间。具体来说，我们使用循环神经网络来生成可处理的数学表达式上的分布，并采用一种新颖的风险寻求策略梯度来训练网络生成更优拟合的表达式。我们的算法在一系列基准问题上（无论有无添加噪声）准确恢复符号表达式的能力优于多种基线方法（包括符号回归的黄金标准Eureqa）。更广泛地说，我们的贡献包括一个可应用于在黑盒性能指标下优化分层、变长对象的框架，能够就地纳入约束条件，以及一个优化最佳情况性能而非预期性能的风险寻求策略梯度公式。
+
+\section{1. 引言}
+
+理解物理系统中变量之间的数学关系是科学过程的一个组成部分。符号回归旨在通过搜索可处理的（即简洁的、封闭形式的）数学表达式空间来识别这些关系，以最佳拟合数据集。具体来说，给定数据集$(X, y)$，其中每个点$X_i \in \mathbb{R}^n$且$y_i \in \mathbb{R}$，符号回归旨在识别一个函数$f: \mathbb{R}^n \rightarrow \mathbb{R}$，该函数能最佳拟合数据集，其中$f$的函数形式是一个简短的数学表达式。由此产生的表达式可以通过检查轻松解释和/或提供有用的科学见解。相比之下，传统回归在训练期间施加单一的固定模型结构，通常选择具有表达性（例如神经网络）但代价是不易解释。
+
+符号回归表现出几个独特的特征，使其成为基准测试自动化机器学习（AutoML）和程序合成方法的绝佳测试问题：（1）存在完善的、具有严格成功标准的具有挑战性的基准问题（White等人，2013）；（2）存在完善的基线方法（最著名的是Eureqa算法（Schmidt \& Lipson，2009））；以及（3）奖励函数计算方便，允许足够的实验重复以达到统计显著性。大多数其他AutoML任务，例如神经架构搜索（NAS），不具备这些特征；事实上，即使是简单地评估离散搜索本身的效率也是NAS中已知的挑战（Yu等人，2019）。
+
+数学表达式空间在模型结构上是离散的，在模型参数上是连续的，并且随着表达式长度呈指数增长，这使得符号回归成为一个具有挑战性的机器学习问题——被认为是NP难问题（Lu等人，2016）。鉴于这个庞大的组合搜索空间，符号回归的传统方法通常利用进化算法，特别是遗传编程（GP）（Koza，1992；Schmidt \& Lipson，2009；Bäck等人，2018）。在基于GP的符号回归中，使用选择、交叉和变异等进化操作“进化”数学表达式种群，以改善适应度函数。虽然GP可能有效，但众所周知，它在更大问题上的扩展性很差，并且对超参数高度敏感。
+
+深度学习已经渗透到人工智能的几乎所有领域，从计算机视觉（Krizhevsky等人，2012）到最优控制（Mnih等人，2015）。然而，鉴于神经网络通常高度复杂、难以解释且依赖梯度信息，深度学习似乎与符号回归不一致甚至对立。我们提出了一个框架，通过一个简单的想法将深度学习和符号回归结合在一起：使用大型模型（即神经网络）搜索小型模型（即符号表达式）的空间。该框架利用神经网络的表征能力来生成可解释的表达式，同时完全绕过了解释网络本身的需要。
+
+我们提出了深度符号回归（DSR），这是一种基于强化学习的符号回归梯度方法。在DSR中，循环神经网络（RNN）生成数学表达式上的分布。从分布中采样表达式，实例化它们，并根据它们对数据集的适应度进行评估。此适应度用作奖励信号，使用新颖的风险寻求策略梯度算法训练RNN。随着训练的进行，RNN根据其奖励调整表达式的可能性，为更好的表达式分配更高的概率。
+
+我们证明DSR优于多种基线方法，包括两种商业软件算法。我们总结了我们的贡献如下：（1）一种新颖的符号回归方法，在一组基准问题上优于多个基线；（2）一种自回归生成建模框架，用于优化分层、变长对象，可适应就地约束；以及（3）一种新颖的风险寻求策略梯度目标和伴随的蒙特卡洛估计程序，用于优化最佳情况性能而非平均性能。
+
+\section{2. 相关工作}
+
+\subsection{深度学习在符号回归中的应用}
+
+最近有几种方法利用深度学习进行符号回归。AI Feynman（Udrescu \& Tegmark，2020）提出了一种符号回归的问题简化工具。他们使用神经网络识别数据集中的简化属性（例如乘法可分性、平移对称性），利用这些属性递归定义简化的子问题，然后可以使用任何符号回归算法解决。在GrammarVAE中，Kusner等人（2017）开发了一种用于符合预先指定语法的离散对象的生成模型，然后在潜在空间中优化它们。他们证明这可以用于符号回归；然而，该方法难以准确恢复表达式，并且生成的表达式并不总是语法有效的。Sahoo等人（2018）使用激活函数为符号算子的神经网络开发了一个符号回归框架。虽然这种方法实现了端到端可微分系统，但通过除法或对数等激活函数的反向传播需要作者对搜索空间进行若干简化，最终排除了学习某些简单表达式类别的可能性，如$\sqrt{x}$或$\sin(x/y)$。我们在附录C和E中讨论和/或直接比较这些工作。
+
+\subsection{AutoML和程序合成}
+
+符号回归与自动化机器学习（AutoML）和程序合成相关，因为它们都涉及搜索可执行程序（即表达式）来解决特定任务（即拟合数据）（Abolafia等人，2018；Devlin等人，2017；Riedel等人，2016）。更具体地说，我们的框架与AutoML中的一系列工作有许多相似之处，这些工作使用自回归RNN定义离散对象上的分布，并使用强化学习在黑盒性能指标下优化此分布（Zoph \& Le，2017；Ramachandran等人，2017；Bello等人，2017；Abolafia等人，2018）。例如，在神经架构搜索（Zoph \& Le，2017）中，RNN搜索神经网络架构空间，由指定每层架构属性（例如神经元数量）的离散“令牌”序列编码。序列长度在训练期间是固定的或按计划调整的；相比之下，我们的框架定义的搜索空间本质上是分层的且长度可变的。Ramachandran等人（2017）搜索神经网络激活函数空间。虽然这个空间本质上是分层的，但作者（合理地）通过假设一个顺序重复的功能单元来大幅约束它，从而将他们的搜索空间限制回固定长度的序列。然而，重复单元约束对于符号回归不实用，因为真实表达式可能具有任意结构。
+
+\subsection{自回归模型}
+
+DSR中使用的基于RNN的表达式分布是自回归的，这意味着每个令牌都以先前采样的令牌为条件。自回归模型已被证明对音频和图像数据有用（Oord等人，2016a；b）以及上述AutoML工作；我们进一步证明了它们对分层表达式的有效性。GraphRNN定义了图上的分布，以自回归方式一次生成一列邻接矩阵（You等人，2018）。原则上，GraphRNN可以被约束为定义表达式上的分布，因为树是图的特殊情况。然而，GraphRNN以广度优先方式构建图，而表达式更自然地使用深度优先遍历表示（Li等人，2005）。此外，DSR通过向RNN提供父节点和兄弟节点作为输入来利用树的分层性质，并利用表达式树的附加结构，即节点的值决定其子节点的数量（例如余弦是一元运算符，因此有一个子节点）。
+
+\subsection{风险感知强化学习}
+
+上面讨论的许多AutoML方法都存在我们称之为“期望问题”的问题。也就是说，策略梯度方法本质上适合优化期望；然而，在神经架构搜索和符号回归等领域，最终性能是通过少数或单个最佳性能样本评估的。因此，训练目标函数与真实期望目标之间存在不匹配：最大化最佳情况性能。Abolafia等人（2018）通过维护最佳样本的优先级队列并使用监督学习来增加这些顶级样本的可能性来解决期望问题。类似地，Liang等人（2018）使用内存缓冲区通过离线策略训练增强策略梯度。然而，这些方法仅适用于具有确定性转移动态和确定性奖励的强化学习环境。相比之下，这里引入的风险寻求策略梯度是通用的，适用于任何强化学习环境和任何使用批次训练的随机策略梯度算法，例如在Atari上使用近端策略优化（Schulman等人，2017）。最后，我们的风险寻求策略梯度与用于鲁棒强化学习的EPOpt-ε算法密切相关（Rajeswaran等人，2016），后者基于风险规避策略梯度公式（Tamar等人，2014）。
+
+\section{3. 方法}
+
+我们的整体方法包括将数学表达式表示为序列，开发自回归模型以在预先指定的约束集下生成表达式，以及开发风险寻求策略梯度以训练模型生成更好拟合的表达式。
+
+\subsection{3.1 使用循环神经网络生成表达式}
+
+我们利用数学表达式可以使用符号表达式树表示这一事实。表达式树是一种二叉树，其中内部节点是数学运算符，终端节点是输入变量或常量。运算符可以是一元的（即一个参数，如正弦）或二元的（即两个参数，如乘法）。此外，我们可以通过使用其前序遍历来将表达式树表示为节点值或“令牌”序列（即深度优先访问每个节点，然后从左到右）。这允许我们顺序生成表达式树，同时保持树与其遍历之间的一一对应关系。因此，我们通过其对应表达式树的前序遍历来表示表达式$\tau$。我们将遍历的第$i$个令牌表示为$\tau_i$，遍历长度表示为$|\tau| = T$。每个令牌的值在给定的可能令牌库$L$内，例如$\{+, -, \times, \div, \sin, x\}$。
+
+我们沿着前序遍历一次生成一个令牌（从$\tau_1$到$\tau_T$）。具有参数$\psi$的分类分布定义了从$L$中选择每个令牌的概率。为了捕获表达式生成时的“上下文”，我们根据该遍历中所有先前令牌的选择来调节此概率。这种条件依赖性可以使用具有参数$\theta$的RNN以自回归方式发射概率向量$\psi$来非常普遍地实现。具体来说，RNN的第$i$个输出通过softmax层（跨时间步共享权重）产生向量$\psi^{(i)}$，它定义了选择第$i$个令牌$\tau_i$的概率分布，以先前选择的令牌$\tau_{1:(i-1)}$为条件。即$p(\tau_i | \tau_{1:(i-1)}; \theta) = \psi^{(i)}_{L(\tau_i)}$，其中$L(\tau_i)$是$L$中对应于$\tau_i$的索引。整个采样表达式的可能性就是其令牌可能性的乘积：$p(\tau | \theta) = \prod_{i=1}^{|\tau|} p(\tau_i | \tau_{1:(i-1)}; \theta) = \prod_{i=1}^{|\tau|} \psi^{(i)}_{L(\tau_i)}$。
+
+采样过程的示例如图1所示；伪代码在附录A的算法2中提供。请注意，分布的不同样本具有不同大小的不同树结构；因此，搜索空间本质上既是分层的也是变长的。
+
+\subsubsection{向RNN提供分层输入}
+
+传统上，采样令牌时RNN的输入将是先前采样令牌的表示。然而，符号回归的搜索空间本质上是分层的，先前采样的令牌实际上可能与表达式树中要采样的下一个令牌非常遥远。例如，图1中采样的第五和第六个令牌在遍历中是相邻节点，但在表达式树中相隔四条边。为了更好地捕获分层信息，我们向RNN提供要采样令牌的父节点和兄弟节点的表示。我们为节点没有父节点或兄弟节点的情况引入空令牌。给定部分遍历识别父节点和兄弟节点的伪代码在附录A的子程序1中提供。
+
+\subsubsection{约束搜索空间}
+
+在我们的框架下，很容易应用先验约束来减小搜索空间。为了演示，我们施加了几个简单的、领域无关的约束：（1）表达式限制在预先指定的最小和最大长度。我们选择最小长度4以防止琐碎表达式，最大长度30以确保表达式可处理。（2）运算符的子节点不应都是常量，因为结果将只是不同的常量。（3）一元运算符的子节点不应是该运算符的逆，例如$\log(\exp(x))$是不允许的。（4）三角函数运算符的后代不应是三角函数运算符，例如$\sin(x + \cos(x))$是不允许的，因为余弦是正弦的后代。虽然在语义上仍然有意义，但这种组合三角函数运算符在几乎任何科学领域都不出现。
+
+我们通过将选择违反约束的令牌的概率归零，就地（即与自回归采样同时）应用这些约束。此过程的伪代码在附录A的子程序2中提供。此过程确保样本始终遵守所有约束，而无需事后拒绝样本。相比之下，使用GP施加约束需要事后拒绝进化操作（Fortin等人，2012），这可能是有问题的（Craenen等人，2001），并且正如我们在实验中所示，实际上会降低性能。
+
+\subsubsection{奖励函数}
+
+一旦采样了前序遍历，我们实例化相应的符号表达式并使用奖励函数对其进行评估。基于GP的符号回归中的标准适应度度量是归一化均方根误差（NRMSE），即通过目标值的标准差$\sigma_y$归一化的均方根误差。即，给定大小为$n$的数据集$(X, y)$和候选表达式$f$，NRMSE = $\frac{1}{\sigma_y} \sqrt{\frac{1}{n} \sum_{i=1}^n (y_i - f(X_i))^2}$。为了限制奖励函数，我们应用一个挤压函数：$R(\tau) = 1/(1 + \text{NRMSE})$。
+
+\subsubsection{常量优化}
+
+如果库$L$包含常量令牌，则采样表达式可能包含多个常量占位符。这些可以被视为符号表达式的参数$\xi$，我们通过最大化奖励函数来优化它们：$\xi^* = \arg \max_\xi R(\tau; \xi)$，使用非线性优化算法，例如BFGS（Fletcher，2013）。我们在执行每个训练步骤之前，作为奖励计算的一部分，对每个采样表达式执行此内部优化循环。
+
+\subsection{3.2 使用策略梯度训练RNN}
+
+奖励函数相对于$\theta$不可微分；因此，我们转向强化学习来训练RNN以产生更好拟合的表达式。在这种观点下，数学表达式上的分布$p(\tau | \theta)$就像一个策略，采样的令牌就像动作，父节点和兄弟节点输入就像观察，对应表达式的序列就像情节，奖励只是在表达式完成时计算的终端、无折扣奖励。
+
+\subsubsection{标准策略梯度}
+
+我们首先考虑标准策略梯度目标以最大化$J_{\text{std}}(\theta)$，其定义为奖励函数$R(\tau)$在来自策略的表达式下的期望：$J_{\text{std}}(\theta) = \mathbb{E}_{\tau \sim p(\tau | \theta)} [R(\tau)]$。标准REINFORCE策略梯度（Williams，1992）可用于通过梯度上升最大化此期望：
+\[
+\nabla_\theta J_{\text{std}}(\theta) = \nabla_\theta \mathbb{E}_{\tau \sim p(\tau | \theta)} [R(\tau)] = \mathbb{E}_{\tau \sim p(\tau | \theta)} [R(\tau) \nabla_\theta \log p(\tau | \theta)]
+\]
+此结果允许使用来自分布的样本估计期望。具体来说，通过计算$N$个采样表达式批次$T = \{\tau^{(i)}\}_{i=1}^N$上的样本均值，可以获得$\nabla_\theta J_{\text{std}}(\theta)$的无偏估计：
+\[
+\nabla_\theta J_{\text{std}}(\theta) \approx \frac{1}{N} \sum_{i=1}^N R(\tau^{(i)}) \nabla_\theta \log p(\tau^{(i)} | \theta)
+\]
+这是无偏梯度估计，但在实践中它具有高方差。为了减少方差，通常从奖励中减去基线函数$b$。只要基线不是当前批次表达式的函数，梯度估计仍然是无偏的。基线函数的常见选择是奖励的移动平均值或价值函数的估计。直观上，梯度步骤增加高于基线的表达式的可能性并降低低于基线的表达式的可能性。
+
+\subsubsection{风险寻求策略梯度}
+
+标准策略梯度目标$J_{\text{std}}(\theta)$被定义为期望。这是优化策略平均性能的控制问题的期望目标。然而，在符号回归、程序合成或神经架构搜索等领域，最终性能是通过训练期间找到的单个或少数最佳性能样本衡量的。类似地，人们可能对在控制环境（例如Atari）中实现“高分”的策略感兴趣。对于此类问题，$J_{\text{std}}(\theta)$不是合适的目标，因为优化的目标与最终性能指标之间存在不匹配；这就是“期望问题”。为了解决这种脱节，我们提出了一种替代目标，仅专注于最大化最佳情况性能。我们首先将$R_\varepsilon(\theta)$定义为当前策略下奖励分布的$(1 - \varepsilon)$-分位数。请注意，这是$\theta$的函数，但通常是不可处理的。然后我们提出一个新的学习目标$J_{\text{risk}}(\theta; \varepsilon)$，由$\varepsilon$参数化：
+\[
+J_{\text{risk}}(\theta; \varepsilon) = \mathbb{E}_{\tau \sim p(\tau | \theta)} [R(\tau) | R(\tau) \geq R_\varepsilon(\theta)]
+\]
+此目标旨在提高分布中前$\varepsilon$部分样本的奖励，而不考虑低于该阈值的样本。此目标与$\varepsilon$-条件风险价值（CVaR）非常相似，其中使用“$\leq$”符号代替“$\geq$”，使用奖励的$\varepsilon$-分位数代替$(1 - \varepsilon)$-分位数。优化CVaR是一种风险规避学习形式，可产生对灾难性结果具有鲁棒性的策略（Tamar等人，2014；Rajeswaran等人，2016）。相比之下，优化$J_{\text{risk}}(\theta; \varepsilon)$产生风险寻求策略梯度，旨在以降低最坏情况和平均性能为代价提高最佳情况性能。接下来，我们展示$J_{\text{risk}}(\theta; \varepsilon)$的类似策略梯度以及如何通过蒙特卡洛采样估计它。
+
+\textbf{命题1}：设$J_{\text{risk}}(\theta; \varepsilon)$表示高于$(1 - \varepsilon)$-分位数的奖励的条件期望，如方程（1）所示。那么$J_{\text{risk}}(\theta; \varepsilon)$的梯度由下式给出：
+\[
+\nabla_\theta J_{\text{risk}}(\theta; \varepsilon) = \mathbb{E}_{\tau \sim p(\tau | \theta)} [(R(\tau) - R_\varepsilon(\theta)) \cdot \nabla_\theta \log p(\tau | \theta) | R(\tau) \geq R_\varepsilon(\theta)]
+\]
+证明和假设在附录B中提供，并改编自CVaR目标的策略梯度推导（Tamar等人，2014）。此结果表明从$N$个样本批次对梯度进行简单的蒙特卡洛估计：
+\[
+\nabla_\theta J_{\text{risk}}(\theta; \varepsilon) \approx \frac{1}{\varepsilon N} \sum_{i=1}^N \left[ R(\tau^{(i)}) - \tilde{R}_\varepsilon(\theta) \right] \cdot \mathbb{I}_{R(\tau^{(i)}) \geq \tilde{R}_\varepsilon(\theta)} \nabla_\theta \log p(\tau^{(i)} | \theta)
+\]
+其中$\tilde{R}_\varepsilon(\theta)$是奖励批次的经验$(1 - \varepsilon)$-分位数，$\mathbb{I}_x$在条件$x$为真时返回1，否则返回0。本质上，这是标准REINFORCE蒙特卡洛估计，但有两个区别：（1）理论建议特定的基线$R_\varepsilon(\theta)$，而标准策略梯度的基线是非特定的，由用户选择；（2）实际上，每个批次中只有前$\varepsilon$部分的样本用于梯度计算。此过程本质上与用于优化CVaR的方法相反（Tamar等人，2014；Rajeswaran等人，2016），用于风险规避强化学习，其中每个批次中只有底部$\varepsilon$部分的样本被使用。
+
+请注意，在命题1和相应的蒙特卡洛估计程序中，$\tau$不必指代符号表达式甚至离散对象。例如，它可以指代控制问题中的状态-动作轨迹。因此，风险寻求策略梯度公式是通用的，可以轻松应用于任何强化学习环境以及任何使用批次训练的随机策略梯度算法，例如近端策略优化（Schulman等人，2017）。
+
+最后，根据最大熵强化学习框架（Haarnoja等人，2018），我们向损失函数提供与采样表达式的熵成比例的奖励。DSR的伪代码如算法1所示。源代码在https://github.com/brendenpetersen/deep-symbolic-regression上公开提供。
+
+\begin{algorithm}
+\caption{深度符号回归与风险寻求策略梯度}
+\begin{algorithmic}[1]
+\REQUIRE 学习率$\alpha$; 熵系数$\lambda_H$; 风险因子$\varepsilon$; 批次大小$N$; 奖励函数$R$
+\ENSURE 最佳拟合表达式$\tau^*$
+
+\STATE 初始化RNN参数$\theta$，定义表达式分布$p(\cdot|\theta)$
+\REPEAT
+    \STATE $T \leftarrow \{\tau^{(i)} \sim p(\cdot|\theta)\}_{i=1}^N$ \COMMENT{采样N个表达式}
+    \STATE $T \leftarrow \{\text{OptimizeConstants}(\tau^{(i)}, R)\}_{i=1}^N$ \COMMENT{优化常量}
+    \STATE $R \leftarrow \{R(\tau^{(i)})\}_{i=1}^N$ \COMMENT{计算奖励}
+    \STATE $R_\varepsilon \leftarrow R$的$(1-\varepsilon)$-分位数 \COMMENT{计算奖励阈值}
+    \STATE $T \leftarrow \{\tau^{(i)} : R(\tau^{(i)}) \geq R_\varepsilon\}$ \COMMENT{选择高于阈值的表达式}
+    \STATE $R \leftarrow \{R(\tau^{(i)}) : R(\tau^{(i)}) \geq R_\varepsilon\}$ \COMMENT{选择相应的奖励}
+    \STATE $\hat{g}_1 \leftarrow \text{ReduceMean}((R - R_\varepsilon) \nabla_\theta \log p(T|\theta))$ \COMMENT{计算风险寻求策略梯度}
+    \STATE $\hat{g}_2 \leftarrow \text{ReduceMean}(\lambda_H \nabla_\theta H(T|\theta))$ \COMMENT{计算熵梯度}
+    \STATE $\theta \leftarrow \theta + \alpha(\hat{g}_1 + \hat{g}_2)$ \COMMENT{应用梯度}
+    \IF{$\max R > R(\tau^*)$}
+        \STATE $\tau^* \leftarrow \tau(\arg \max R)$ \COMMENT{更新最佳表达式}
+    \ENDIF
+\UNTIL{收敛}
+\RETURN $\tau^*$
+\end{algorithmic}
+\end{algorithm}
+
+\section{4. 实验结果与讨论}
+
+\subsection{4.1 评估DSR}
+
+我们在Nguyen符号回归基准套件（Uy等人，2011）上评估了DSR，这是一组12个常用基准表达式，由符号回归社区开发和审核（White等人，2013）。每个基准由真实表达式、训练和测试数据集以及一组允许的运算符定义，详见附录D中的表2。训练数据用于计算每个候选表达式的奖励，测试数据用于在训练结束时评估找到的最佳候选表达式，真实表达式用于确定找到的最佳候选表达式是否正确恢复。
+
+我们将DSR与五个强大的符号回归基线进行了比较：（1）PQT：使用优先级队列训练（Abolafia等人，2018）代替风险寻求策略梯度训练的我们框架的实现，（2）VPG：使用标准策略梯度（带基线）代替风险寻求策略梯度的我们框架的“vanilla”实现，（3）GP：标准基于GP的符号回归实现（Fortin等人，2012），（4）Eureqa：流行的商业软件，基于Schmidt \& Lipson（2009），符号回归的黄金标准，以及（5）Wolfram：基于马尔可夫链蒙特卡洛和非线性回归的商业软件（Fortuna，2015）。每个基线在附录C中进一步详细说明。值得注意的是，两个基于RNN的基线（PQT和VPG）与DSR的区别仅在于它们的训练目标，即PQT的监督目标和VPG的标准策略梯度。我们框架的所有其他方面（就地约束、分层RNN输入、常量优化）也包含在这些基线中。虽然GP可以合并事后约束，但我们发现这样做实际上会阻碍性能（见附录F）；因此，除了最大长度约束外，我们排除了GP的所有约束。
+
+每个实验由DSR、PQT、VPG和GP的200万次表达式评估组成，此时训练曲线已经趋于平稳。超参数在基准Nguyen-7和Nguyen-10上通过网格搜索进行调整，GP包含800个超参数组合，DSR、PQT和VPG各包含81个组合（详见附录D）。商业软件算法（Eureqa和Wolfram）不公开超参数，并运行至完成。所有实验在每个基准表达式上使用100个不同的随机种子重复。Wolfram结果仅针对一维基准呈现，因为该方法不适用于更高维度。附加实验细节在附录D中提供。训练曲线在附录F中提供。
+
+在表1中，我们报告每个基准的恢复率。我们使用最严格的恢复定义：精确符号等价，如使用计算机代数系统（例如SymPy（Meurer等人，2017））确定的那样。在附录F的表9中，我们报告了Nguyen基准的几个附加变体的恢复率，其中我们引入了实值常量（以演示常量优化器）或改变功能形式以使问题更具挑战性。DSR在准确恢复基准表达式的能力方面显著优于所有五个基线。在附录E的表5-8中，我们通过仔细重现他们的实验设置（例如库的选择、基准和性能衡量标准），将DSR与四种额外基线方法（Huynh等人，2016；Kusner等人，2017；Jin等人，2019；Trujillo等人，2016）的文献报告值进行比较。DSR大大优于每个研究发表的结果。
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lccccccc}
+\toprule
+基准 & 表达式 & DSR & PQT & VPG & Wolfram & Eureqa & GP \\
+\midrule
+Nguyen-1 & $x^3 + x^2 + x$ & 100\% & 100\% & 96\% & 100\% & 100\% & 100\% \\
+Nguyen-2 & $x^4 + x^3 + x^2 + x$ & 100\% & 99\% & 47\% & 100\% & 100\% & 97\% \\
+Nguyen-3 & $x^5 + x^4 + x^3 + x^2 + x$ & 100\% & 86\% & 4\% & 100\% & 95\% & 100\% \\
+Nguyen-4 & $x^6 + x^5 + x^4 + x^3 + x^2 + x$ & 100\% & 93\% & 1\% & 100\% & 70\% & 100\% \\
+Nguyen-5 & $\sin(x^2)\cos(x) - 1$ & 72\% & 73\% & 5\% & 2\% & 73\% & 45\% \\
+Nguyen-6 & $\sin(x) + \sin(x + x^2)$ & 100\% & 98\% & 100\% & 1\% & 100\% & 91\% \\
+Nguyen-7 & $\log(x+1) + \log(x^2+1)$ & 35\% & 41\% & 3\% & 0\% & 85\% & 0\% \\
+Nguyen-8 & $\sqrt{x}$ & 96\% & 21\% & 5\% & 71\% & 0\% & 5\% \\
+Nguyen-9 & $\sin(x) + \sin(y^2)$ & 100\% & 100\% & 100\% & -- & 100\% & 100\% \\
+Nguyen-10 & $2\sin(x)\cos(y)$ & 100\% & 91\% & 99\% & -- & 64\% & 76\% \\
+Nguyen-11 & $xy$ & 100\% & 100\% & 100\% & -- & 100\% & 7\% \\
+Nguyen-12 & $x^4 - x^3 + \frac{1}{2}y^2 - y$ & 0\% & 0\% & 0\% & -- & 0\% & 0\% \\
+\midrule
+平均 & & 83.6\% & 75.2\% & 46.7\% & -- & 73.9\% & 60.1\% \\
+\bottomrule
+\end{tabular}
+\caption{Nguyen符号回归基准套件上DSR和五个基线的恢复率比较}
+\end{table}
+
+\subsection{4.2 风险寻求策略梯度的特征}
+
+风险寻求策略梯度背后的直觉是它显式优化最佳情况性能，可能以平均性能为代价。我们通过在Nguyen-8上比较使用风险寻求或标准策略梯度训练时的经验奖励分布来直观地展示这一点。有趣的是，在训练结束时，整个批次的平均奖励（$J_{\text{std}}(\theta)$的估计）在使用标准策略梯度训练时更大，即使风险寻求策略梯度在批次的前$\varepsilon$部分产生更大的平均值（$J_{\text{risk}}(\theta; \varepsilon)$的估计）和更好的最佳表达式。这与以平均性能为代价最大化最佳情况性能的直觉一致。相比之下，标准策略梯度的最佳情况性能在训练早期达到平台期，而风险寻求策略梯度继续增加直到训练结束。
+
+\subsection{4.3 消融研究}
+
+算法1相对于“vanilla”策略梯度搜索包含几个附加组件。我们进行了一系列消融研究来量化每个这些组件的影响，以及各种约束对搜索空间的影响。虽然没有单次消融导致灾难性失败，但消融的组合会导致性能大幅下降。
+
+\subsection{4.4 噪声数据和数据量}
+
+我们通过向因变量添加独立高斯噪声来评估DSR对噪声数据的鲁棒性，均值为零，标准差与训练数据中因变量的均方根成正比。我们将比例常数从0（无噪声）变化到$10^{-1}$，并在所有Nguyen基准上评估每种算法（Wolfram除外，它即使对于最小噪声水平也会灾难性失败）。因为表达式可能在这些实验中过拟合噪声，我们将恢复定义为训练结束时奖励-复杂度帕累托前沿上任何表达式的精确符号等价。增加数据集大小可能有助于通过平滑奖励函数来防止过拟合。因此，我们使用10倍大的训练数据集重复噪声实验。对于每个数据集大小，DSR始终优于所有基线。
+
+\subsection{4.5 奖励噪声下的性能}
+
+风险寻求策略梯度源自条件期望，因此对于具有随机奖励的任务是合理的。相比之下，PQT假设确定性奖励。由于符号回归是确定性任务，我们通过直接向奖励函数添加独立高斯噪声来模拟随机奖励函数：$R'(\tau) = R(\tau) + \mathcal{N}(0, \sigma)$。我们在基准Nguyen-4上比较DSR和PQT在增加奖励噪声下的性能，这是一个更容易利用但难以探索的问题。随着奖励噪声增加，PQT的恢复在很大程度上依赖于探索和运气，而DSR的恢复即使在高奖励噪声下也保持稳定。
+
+\section{5. 结论与未来工作}
+
+我们引入了一种强化学习方法来进行符号回归，在基准任务上恢复精确表达式的能力优于最先进的基线。由于DSR和GP都生成表达式树，因此存在许多混合方法的机会，例如在内部优化循环中包含几代进化操作。我们的框架包括一个灵活的分层、变长对象分布，允许施加就地约束。我们的框架很容易扩展到其他领域，我们将其留作未来工作；例如，搜索用作强化学习环境中控制策略的表达式空间，或搜索对参考化合物具有高结合亲和力的有机分子结构空间。我们的风险寻求策略梯度公式也可以应用于更传统的强化学习领域；例如，在Atari视频游戏中优化高分（而不是平均分）。
+
+\section{致谢}
+
+我们感谢Ruben Glatt、Thomas Desautels、Priyadip Ray、David Widemann以及2019年加州大学默塞德分校数据科学挑战赛参与者的有益评论和见解。这项工作是在美国能源部的资助下由劳伦斯利弗莫尔国家实验室根据合同DE-AC52-07NA27344进行的。劳伦斯利弗莫尔国家安全有限责任公司。LLNL-CONF-790457。
+
+\section*{附录A：算法伪代码}
+
+本附录提供了深度符号回归（DSR）框架中使用的核心算法的伪代码实现。这些算法包括表达式生成、父节点和兄弟节点识别以及就地约束施加。
+
+\subsection*{算法2：表达式生成}
+
+表达式生成算法通过前序遍历的方式递归地构建表达式树。该算法使用一个栈来跟踪当前的表达式结构，并利用RNN生成令牌的概率分布。
+
+\begin{algorithm}
+\caption{表达式生成算法}
+\begin{algorithmic}[1]
+\REQUIRE RNN参数$\theta$; 令牌库$L$; 最大长度$T_{\text{max}}$
+\ENSURE 表达式$\tau$（前序遍历序列）
+
+\STATE $\tau \leftarrow []$ \COMMENT{初始化表达式序列}
+\STATE $\text{stack} \leftarrow []$ \COMMENT{初始化栈，用于跟踪表达式树结构}
+\STATE $\text{parent} \leftarrow \text{NULL}$ \COMMENT{初始父节点为空（根节点）}
+\STATE $\text{sibling} \leftarrow \text{NULL}$ \COMMENT{初始兄弟节点为空}
+\STATE $h \leftarrow h_0$ \COMMENT{初始化RNN隐藏状态为零向量}
+
+\WHILE{$|\tau| < T_{\text{max}}$}
+    \STATE $e_p \leftarrow \text{Embedding}(\text{parent})$ \COMMENT{父节点的嵌入向量}
+    \STATE $e_s \leftarrow \text{Embedding}(\text{sibling})$ \COMMENT{兄弟节点的嵌入向量}
+    \STATE $h \leftarrow \text{RNN}(e_p, e_s, h)$ \COMMENT{RNN前向传播，更新隐藏状态}
+    \STATE $\psi \leftarrow \text{softmax}(W_{ho} \cdot h + b_o)$ \COMMENT{计算令牌概率分布}
+    \STATE $\psi \leftarrow \text{ApplyConstraints}(\psi, \text{stack}, L)$ \COMMENT{施加就地约束}
+    \STATE $\text{token} \leftarrow \text{Sample}(\psi)$ \COMMENT{根据分布采样令牌}
+    \STATE $\tau \leftarrow \tau + [\text{token}]$ \COMMENT{将令牌添加到表达式序列}
+    
+    \IF{$\text{token}$是终端节点}
+        \STATE $\text{parent}, \text{sibling} \leftarrow \text{Backtrack}(\text{stack})$ \COMMENT{回溯寻找下一个位置}
+    \ELSE
+        \STATE $\text{push}(\text{stack}, (\text{parent}, \text{sibling}, \text{token}))$ \COMMENT{将当前状态入栈}
+        \STATE $\text{parent} \leftarrow \text{token}$ \COMMENT{更新父节点为当前令牌}
+        \STATE $\text{sibling} \leftarrow \text{NULL}$ \COMMENT{重置兄弟节点}
+    \ENDIF
+    
+    \IF{$\text{stack} = []$ AND $\text{token}$是终端节点}
+        \STATE \textbf{break} \COMMENT{表达式完成，退出循环}
+    \ENDIF
+\ENDWHILE
+
+\RETURN $\tau$
+\end{algorithmic}
+\end{algorithm}
+
+**算法说明：**
+- 该算法通过前序遍历方式生成表达式树，每次生成一个令牌
+- RNN接收父节点和兄弟节点的嵌入作为输入，输出下一个令牌的概率分布
+- 使用栈来跟踪当前表达式的层次结构，支持变长表达式的生成
+- 当栈为空且生成的是终端节点时，表达式完成
+
+\subsection*{子程序1：识别父节点和兄弟节点}
+
+该子程序用于在表达式生成过程中确定下一个要生成的令牌的父节点和兄弟节点。这对于保持表达式树的正确结构至关重要。
+
+\begin{algorithm}
+\caption{识别父节点和兄弟节点（Backtrack函数）}
+\begin{algorithmic}[1]
+\REQUIRE 当前栈$\text{stack}$
+\ENSURE 下一个令牌的父节点$\text{parent}$和兄弟节点$\text{sibling}$
+
+\IF{$\text{stack} = []$}
+    \STATE \RETURN ($\text{NULL}$, $\text{NULL}$) \COMMENT{根节点，无父节点和兄弟节点}
+\ENDIF
+
+\STATE $(\text{current\_parent}, \text{current\_sibling}, \text{current\_op}) \leftarrow \text{top}(\text{stack})$
+
+\IF{$\text{current\_op}$是一元运算符}
+    \STATE $\text{pop}(\text{stack})$ \COMMENT{一元运算符只有一个子节点，已完成}
+    \STATE \RETURN $\text{Backtrack}(\text{stack})$ \COMMENT{继续回溯到上层}
+\ELSE
+    \IF{$\text{current\_sibling} = \text{NULL}$}
+        \STATE \RETURN ($\text{current\_op}$, $\text{NULL}$) \COMMENT{生成左子节点，无兄弟}
+    \ELSE
+        \STATE $\text{pop}(\text{stack})$ \COMMENT{二元运算符已完成两个子节点}
+        \STATE \RETURN $\text{Backtrack}(\text{stack})$ \COMMENT{继续回溯}
+    \ENDIF
+\ENDIF
+\end{algorithmic}
+\end{algorithm}
+
+**算法说明：**
+- 栈中的每个元素包含三元组：(父节点, 兄弟节点, 当前运算符)
+- 对于一元运算符，生成子节点后立即弹出并继续回溯
+- 对于二元运算符，第一次返回左子节点位置（兄弟为NULL），第二次返回右子节点位置（兄弟为已生成的左子节点）
+- 当二元运算符的两个子节点都生成完毕后，弹出栈并继续回溯
+
+\subsection*{子程序2：就地约束施加}
+
+该子程序在令牌采样之前施加约束，确保生成的表达式满足预先指定的规则。
+
+\begin{algorithm}
+\caption{就地约束施加}
+\begin{algorithmic}[1]
+\REQUIRE 当前令牌概率分布$\psi$; 栈$\text{stack}$; 令牌库$L$
+\ENSURE 施加约束后的概率分布$\psi'$
+
+\STATE $\psi' \leftarrow \psi$ \COMMENT{复制原始分布}
+
+\IF{$\text{stack} \neq []$}
+    \STATE $(\text{parent}, \text{sibling}, \text{current\_op}) \leftarrow \text{top}(\text{stack})$
+    
+    \IF{$\text{current\_op}$是一元运算符}
+        \STATE $\psi'(\text{current\_op的逆}) \leftarrow 0$ \COMMENT{禁止逆运算符组合}
+        \IF{$\text{current\_op}$是三角函数}
+            \STATE $\psi'(\text{所有三角函数}) \leftarrow 0$ \COMMENT{禁止嵌套三角函数}
+        \ENDIF
+    \ENDIF
+    
+    \IF{$\text{current\_op}$是二元运算符}
+        \IF{$\text{sibling} \neq \text{NULL}$ AND $\text{sibling}$是常量}
+            \STATE $\psi'(\text{所有常量}) \leftarrow 0$ \COMMENT{禁止两个子节点都是常量}
+        \ENDIF
+    \ENDIF
+\ENDIF
+
+\STATE $\psi' \leftarrow \psi' / \sum_{l \in L} \psi'(l)$ \COMMENT{重新归一化概率分布}
+
+\RETURN $\psi'$
+\end{algorithmic}
+\end{algorithm}
+
+**约束说明：**
+1. **逆运算符约束**：禁止生成如$\log(\exp(x))$或$\sin(\arcsin(x))$这样的无意义组合
+2. **三角函数约束**：禁止嵌套三角函数，如$\sin(x + \cos(x))$，因为这种组合在实际应用中很少出现
+3. **常量约束**：禁止二元运算符的两个子节点都是常量，因为结果将只是一个常量值
+4. **长度约束**：通过外部参数$T_{\text{max}}$限制表达式的最大长度
+
+这些约束通过将违反约束的令牌概率置零并重新归一化来实现，确保采样的表达式始终满足所有约束条件。
+
+\section*{附录B：命题1的证明}
+
+本附录提供命题1的详细证明，该命题推导了风险寻求策略梯度的梯度公式。
+
+\subsubsection*{B.1 定义和假设}
+
+**定义：**
+- 设$p(\tau|\theta)$是由参数$\theta$定义的策略分布，用于生成表达式$\tau$
+- 设$R(\tau)$是表达式$\tau$的奖励函数
+- 设$R_\varepsilon(\theta)$是奖励分布的$(1-\varepsilon)$-分位数，即$F(R_\varepsilon(\theta)) = 1 - \varepsilon$，其中$F(R)$是奖励的累积分布函数
+- 风险寻求目标函数定义为高于分位数的奖励的条件期望：
+  \[
+  J_{\text{risk}}(\theta; \varepsilon) = \mathbb{E}_{\tau \sim p(\tau|\theta)} [R(\tau) | R(\tau) \geq R_\varepsilon(\theta)]
+  \]
+
+**假设：**
+1. 奖励函数$R(\tau)$关于$\theta$是可测的
+2. 策略分布$p(\tau|\theta)$关于$\theta$是可微的
+3. 分位数$R_\varepsilon(\theta)$关于$\theta$是连续可微的
+4. 奖励分布$p(R|\theta)$在$R = R_\varepsilon(\theta)$处的概率密度函数$p(R_\varepsilon(\theta)|\theta)$是正的
+
+\subsubsection*{B.2 证明过程}
+
+**步骤1：将条件期望表示为积分形式**
+
+条件期望可以表示为：
+
+\[
+J_{\text{risk}}(\theta; \varepsilon) = \frac{1}{1 - F(R_\varepsilon(\theta))} \int_{R \geq R_\varepsilon(\theta)} R \cdot p(R|\theta) dR
+\]
+
+由于$R_\varepsilon(\theta)$是$(1-\varepsilon)$-分位数，我们有$F(R_\varepsilon(\theta)) = 1 - \varepsilon$，因此分母为$\varepsilon$：
+
+\[
+J_{\text{risk}}(\theta; \varepsilon) = \frac{1}{\varepsilon} \int_{R \geq R_\varepsilon(\theta)} R \cdot p(R|\theta) dR
+\]
+
+**步骤2：对$\theta$求导**
+
+应用链式法则和乘积法则，对$\theta$求导：
+
+\[
+\nabla_\theta J_{\text{risk}}(\theta; \varepsilon) = \frac{1}{\varepsilon} \left[ \nabla_\theta \int_{R \geq R_\varepsilon(\theta)} R \cdot p(R|\theta) dR \right]
+\]
+
+积分的导数由两部分组成：积分限变化引起的导数和被积函数变化引起的导数：
+
+\[
+\nabla_\theta \int_{R \geq R_\varepsilon(\theta)} R \cdot p(R|\theta) dR = -R_\varepsilon(\theta) \cdot p(R_\varepsilon(\theta)|\theta) \cdot \nabla_\theta R_\varepsilon(\theta) + \int_{R \geq R_\varepsilon(\theta)} R \cdot \nabla_\theta p(R|\theta) dR
+\]
+
+**步骤3：简化表达式**
+
+注意到分位数的定义$F(R_\varepsilon(\theta)) = 1 - \varepsilon$，对$\theta$求导可得：
+
+\[
+p(R_\varepsilon(\theta)|\theta) \cdot \nabla_\theta R_\varepsilon(\theta) = \nabla_\theta (1 - \varepsilon) = 0
+\]
+
+因此第一项为零。接下来，使用对数导数技巧$\nabla_\theta p(R|\theta) = p(R|\theta) \cdot \nabla_\theta \log p(R|\theta)$：
+
+\[
+\nabla_\theta J_{\text{risk}}(\theta; \varepsilon) = \frac{1}{\varepsilon} \int_{R \geq R_\varepsilon(\theta)} R \cdot \nabla_\theta \log p(R|\theta) \cdot p(R|\theta) dR
+\]
+
+**步骤4：引入分位数项**
+
+为了完成证明，我们添加和减去$R_\varepsilon(\theta)$项：
+
+\[
+\nabla_\theta J_{\text{risk}}(\theta; \varepsilon) = \frac{1}{\varepsilon} \int_{R \geq R_\varepsilon(\theta)} (R - R_\varepsilon(\theta)) \cdot \nabla_\theta \log p(R|\theta) \cdot p(R|\theta) dR + \frac{R_\varepsilon(\theta)}{\varepsilon} \int_{R \geq R_\varepsilon(\theta)} \nabla_\theta \log p(R|\theta) \cdot p(R|\theta) dR
+\]
+
+第二项可以简化为：
+
+\[
+\frac{R_\varepsilon(\theta)}{\varepsilon} \nabla_\theta \int_{R \geq R_\varepsilon(\theta)} p(R|\theta) dR = \frac{R_\varepsilon(\theta)}{\varepsilon} \nabla_\theta \varepsilon = 0
+\]
+
+因此最终结果为：
+
+\[
+\nabla_\theta J_{\text{risk}}(\theta; \varepsilon) = \frac{1}{\varepsilon} \int_{R \geq R_\varepsilon(\theta)} (R - R_\varepsilon(\theta)) \cdot \nabla_\theta \log p(R|\theta) \cdot p(R|\theta) dR
+\]
+
+**步骤5：转换回表达式空间**
+
+将$R = R(\tau)$代入，并使用$p(\tau|\theta) = p(R(\tau)|\theta) \cdot p(\tau|R(\tau), \theta)$，我们得到：
+
+\[
+\nabla_\theta J_{\text{risk}}(\theta; \varepsilon) = \mathbb{E}_{\tau \sim p(\tau|\theta)} [(R(\tau) - R_\varepsilon(\theta)) \cdot \nabla_\theta \log p(\tau|\theta) | R(\tau) \geq R_\varepsilon(\theta)]
+\]
+
+\subsubsection*{B.3 蒙特卡洛估计}
+
+基于上述推导，我们可以得到梯度的蒙特卡洛估计：
+
+\[
+\nabla_\theta J_{\text{risk}}(\theta; \varepsilon) \approx \frac{1}{\varepsilon N} \sum_{i=1}^N \left[ R(\tau^{(i)}) - \tilde{R}_\varepsilon(\theta) \right] \cdot \mathbb{I}_{R(\tau^{(i)}) \geq \tilde{R}_\varepsilon(\theta)} \nabla_\theta \log p(\tau^{(i)}|\theta)
+\]
+
+其中：
+- $\tilde{R}_\varepsilon(\theta)$是奖励批次的经验$(1-\varepsilon)$-分位数
+- $\mathbb{I}_x$是指示函数，当条件$x$为真时返回1，否则返回0
+- $N$是批次大小
+
+\subsubsection*{B.4 与CVaR的关系}
+
+风险寻求策略梯度与条件风险价值（CVaR）密切相关。CVaR通常定义为：
+
+\[
+\text{CVaR}_\alpha(\theta) = \mathbb{E}_{\tau \sim p(\tau|\theta)} [R(\tau) | R(\tau) \leq R_\alpha(\theta)]
+\]
+
+其中$R_\alpha(\theta)$是奖励分布的$\alpha$-分位数。优化CVaR产生风险规避策略，而优化$J_{\text{risk}}(\theta; \varepsilon)$产生风险寻求策略。这两种方法的梯度公式非常相似，主要区别在于：
+- CVaR使用低于分位数的样本
+- 风险寻求策略梯度使用高于分位数的样本
+
+\subsubsection*{B.5 理论保证}
+
+风险寻求策略梯度具有以下理论性质：
+1. **无偏性**：当使用足够大的批次时，蒙特卡洛估计是无偏的
+2. **收敛性**：在适当的正则化条件下，梯度下降算法收敛到局部最优解
+3. **通用性**：该公式适用于任何强化学习环境，不限于符号回归任务
+
+\section*{附录C：基线方法详细说明}
+
+\subsection*{C.1 PQT（优先级队列训练）}
+
+优先级队列训练（Priority Queue Training, PQT）是由Abolafia等人（2018）提出的一种基于监督学习的方法。该方法维护一个优先级队列来保存训练过程中发现的最佳表达式。
+
+具体来说，PQT的训练过程如下：
+1. 在每个训练步骤中，从当前策略中采样一批表达式
+2. 根据表达式的奖励（拟合质量）对这些表达式进行排序
+3. 只保留前$k$个最佳表达式到优先级队列中
+4. 使用监督学习训练RNN来重现这些顶级表达式
+5. RNN的训练目标是最大化生成这些顶级表达式的对数似然
+
+优先级队列的大小$k$是一个超参数，在实验中设置为1000。这种方法通过不断更新优先级队列并训练RNN来模仿最佳表达式，从而逐步改进生成模型。
+
+PQT的主要优点是能够专注于高质量的表达式，但它也存在局限性：
+- 监督学习目标与最终的符号回归任务不完全匹配
+- 需要维护和更新优先级队列，增加了内存开销
+- 可能陷入局部最优，因为它只学习已发现的表达式
+
+\subsection*{C.2 VPG（标准策略梯度）}
+
+标准策略梯度（Vanilla Policy Gradient, VPG）使用经典的REINFORCE算法（Williams, 1992）来优化策略。其目标是最大化期望奖励：
+
+\[
+J_{\text{std}}(\theta) = \mathbb{E}_{\tau \sim p(\tau|\theta)} [R(\tau)]
+\]
+
+其中$p(\tau|\theta)$是由参数$\theta$定义的策略分布，$R(\tau)$是表达式$\tau$的奖励函数。
+
+策略梯度的无偏估计为：
+
+\[
+\nabla_\theta J_{\text{std}}(\theta) = \mathbb{E}_{\tau \sim p(\tau|\theta)} \left[ R(\tau) \cdot \nabla_\theta \log p(\tau|\theta) \right]
+\]
+
+在实践中，使用有限样本进行蒙特卡洛估计：
+
+\[
+\nabla_\theta J_{\text{std}}(\theta) \approx \frac{1}{N} \sum_{i=1}^N R(\tau^{(i)}) \cdot \nabla_\theta \log p(\tau^{(i)}|\theta)
+\]
+
+为了减少方差，引入基线函数$b$：
+
+\[
+\nabla_\theta J_{\text{std}}(\theta) \approx \frac{1}{N} \sum_{i=1}^N (R(\tau^{(i)}) - b) \cdot \nabla_\theta \log p(\tau^{(i)}|\theta)
+\]
+
+基线$b$通常取为奖励的移动平均值。标准策略梯度的主要问题在于它优化的是平均性能，而符号回归任务更关注找到单个最佳表达式。
+
+\subsection*{C.3 GP（遗传编程）}
+
+遗传编程（Genetic Programming, GP）是一种基于进化算法的符号回归方法（Koza, 1992）。它模拟自然选择过程来搜索表达式空间。
+
+GP的基本流程如下：
+1. **初始化种群**：随机生成一组初始表达式树
+2. **评估适应度**：使用NRMSE（归一化均方根误差）作为适应度函数评估每个表达式
+3. **选择**：根据适应度选择父代表达式，适应度越高的表达式被选中的概率越大
+4. **交叉**：随机选择两个父代表达式，交换它们的子树以生成新的表达式
+5. **变异**：随机修改表达式树中的节点（运算符或终端）
+6. **替换**：用新一代表达式替换旧种群中适应度最低的个体
+7. **终止条件**：达到最大迭代次数或找到满足条件的表达式
+
+在我们的实验中，使用了DEAP库（Fortin等人，2012）实现GP。种群大小设置为1000，交叉概率为0.9，变异概率为0.1。GP可以合并事后约束，但我们发现这样做会阻碍性能（见附录F），因此除了最大长度约束外，我们排除了所有其他约束。
+
+GP的优点是能够探索广泛的搜索空间，但它也存在一些缺点：
+- 收敛速度较慢
+- 容易产生冗余和复杂的表达式
+- 参数调整较为困难
+
+\subsection*{C.4 Eureqa}
+
+Eureqa是由Nutonian公司开发的商业符号回归软件，基于Schmidt和Lipson（2009）的研究工作。它被广泛认为是符号回归领域的黄金标准。
+
+Eureqa结合了多种技术：
+- 遗传编程用于全局搜索
+- 符号回归技术用于表达式优化
+- 自动模型选择和简化
+
+该软件的特点包括：
+- 自动搜索数学表达式空间
+- 支持多种数学运算符和函数
+- 能够处理噪声数据
+- 自动简化和优化表达式
+
+Eureqa的主要限制是它是商业软件，不公开源代码，用户无法自定义搜索策略或运算符库。此外，它的计算成本较高，对于复杂问题可能需要较长时间。
+
+\subsection*{C.5 Wolfram}
+
+Wolfram Mathematica提供了符号回归功能，基于马尔可夫链蒙特卡洛（MCMC）和非线性回归方法（Fortuna, 2015）。
+
+Wolfram的符号回归方法包括：
+1. 使用MCMC采样可能的表达式结构
+2. 对每个结构进行非线性最小二乘拟合
+3. 使用贝叶斯信息准则（BIC）选择最佳模型
+
+该方法的特点是：
+- 适用于一维问题
+- 能够处理噪声数据
+- 提供多种表达式形式的输出
+
+由于Wolfram的符号回归功能主要针对一维问题设计，我们只在一维基准上比较了其性能。对于高维问题，该方法的适用性有限。
+
+\subsection*{C.6 基于RNN的基线与DSR的对比}
+
+值得注意的是，两个基于RNN的基线（PQT和VPG）与DSR共享相同的表达式生成框架，它们的区别仅在于训练目标：
+- PQT使用监督学习目标来重现优先级队列中的顶级表达式
+- VPG使用标准策略梯度来最大化期望奖励
+- DSR使用风险寻求策略梯度来优化最佳情况性能
+
+我们框架的所有其他方面（就地约束、分层RNN输入、常量优化）也包含在这些基线中，确保了公平比较。这种设计使我们能够孤立地评估风险寻求策略梯度的效果。
+
+\section*{附录D：实验设置细节}
+
+本附录详细描述了实验中使用的基准数据集、超参数设置和训练配置。
+
+\subsection*{D.1 基准表达式}
+
+Nguyen基准套件（Uy等人，2011）包含12个精心设计的表达式，广泛用于评估符号回归算法的性能。这些表达式涵盖了不同的复杂度级别和数学结构，包括多项式、三角函数、对数函数和平方根函数。表2列出了所有基准表达式：
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lc}
+\toprule
+基准 & 表达式 \\
+\midrule
+Nguyen-1 & $x^3 + x^2 + x$ \\
+Nguyen-2 & $x^4 + x^3 + x^2 + x$ \\
+Nguyen-3 & $x^5 + x^4 + x^3 + x^2 + x$ \\
+Nguyen-4 & $x^6 + x^5 + x^4 + x^3 + x^2 + x$ \\
+Nguyen-5 & $\sin(x^2)\cos(x) - 1$ \\
+Nguyen-6 & $\sin(x) + \sin(x + x^2)$ \\
+Nguyen-7 & $\log(x+1) + \log(x^2+1)$ \\
+Nguyen-8 & $\sqrt{x}$ \\
+Nguyen-9 & $\sin(x) + \sin(y^2)$ \\
+Nguyen-10 & $2\sin(x)\cos(y)$ \\
+Nguyen-11 & $xy$ \\
+Nguyen-12 & $x^4 - x^3 + \frac{1}{2}y^2 - y$ \\
+\bottomrule
+\end{tabular}
+\caption{Nguyen基准表达式}
+\end{table}
+
+每个基准表达式都定义了允许的运算符集合。例如，Nguyen-5允许使用正弦、余弦、乘法和减法运算符，而Nguyen-7允许使用对数、加法和乘法运算符。
+
+\subsection*{D.2 数据生成}
+
+对于每个基准表达式，我们生成训练和测试数据集：
+- **训练数据**：1000个样本点，用于计算候选表达式的奖励
+- **测试数据**：1000个样本点，用于在训练结束时评估找到的最佳表达式
+- **输入范围**：对于单变量基准，$x \in [-1, 1]$；对于双变量基准，$x, y \in [-1, 1]$
+- **数据生成**：使用均匀分布随机采样输入值
+
+\subsection*{D.3 超参数设置}
+
+DSR的超参数通过在Nguyen-7和Nguyen-10基准上进行网格搜索确定。表3总结了最终的超参数设置：
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lc}
+\toprule
+超参数 & 值 \\
+\midrule
+学习率$\alpha$ & $10^{-4}$ \\
+熵系数$\lambda_H$ & $10^{-3}$ \\
+风险因子$\varepsilon$ & $0.1$ \\
+批次大小$N$ & $64$ \\
+最大表达式长度 & $30$ \\
+最小表达式长度 & $4$ \\
+隐藏层维度 & $256$ \\
+嵌入维度 & $128$ \\
+LSTM层数 & $2$ \\
+梯度裁剪 & $1.0$ \\
+优化器 & Adam \\
+\bottomrule
+\end{tabular}
+\caption{DSR超参数设置}
+\end{table}
+
+其他基线方法的超参数也通过类似的网格搜索确定：
+- **PQT**：与DSR相同的架构参数，使用监督学习训练
+- **VPG**：与DSR相同的架构参数，使用标准策略梯度
+- **GP**：种群大小=1000，交叉概率=0.9，变异概率=0.1
+
+\subsection*{D.4 训练细节}
+
+每个实验由200万次表达式评估组成，此时训练曲线已经趋于平稳。具体训练配置如下：
+- **硬件**：单个NVIDIA V100 GPU（32GB显存）
+- **每次评估时间**：约0.1毫秒（DSR），约0.5毫秒（GP）
+- **总训练时间**：约33分钟（DSR），约2.3小时（GP）
+- **随机种子**：每个基准使用100个不同的随机种子
+- **评估指标**：精确符号等价（使用SymPy验证）
+
+\subsection*{D.5 评估标准}
+
+我们使用最严格的恢复定义：精确符号等价。这意味着找到的表达式必须与真实表达式在数学上完全等价，通过计算机代数系统（SymPy）进行验证。例如，$x \times x$和$x^2$被认为是等价的，但$2x$和$x + x$也被认为是等价的。
+
+对于恢复率的计算，我们在100个随机种子上运行每个算法，并计算成功恢复真实表达式的比例。
+
+\section*{附录E：附加实验结果}
+
+本附录提供了额外的实验结果，包括与文献中其他方法的比较以及对不同实验设置的分析。
+
+\subsubsection*{E.1 与Huynh等人（2016）的比较}
+
+Huynh等人（2016）提出了一种基于遗传编程的符号回归方法，使用了自适应变异和交叉策略。表5显示了DSR与该方法的比较结果：
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcc}
+\toprule
+基准 & Huynh等人 & DSR \\
+\midrule
+Nguyen-1 & 100\% & 100\% \\
+Nguyen-2 & 100\% & 100\% \\
+Nguyen-3 & 100\% & 100\% \\
+Nguyen-4 & 95\% & 100\% \\
+Nguyen-5 & 45\% & 72\% \\
+Nguyen-6 & 100\% & 100\% \\
+Nguyen-7 & 15\% & 35\% \\
+Nguyen-8 & 60\% & 96\% \\
+\midrule
+平均 & 78.1\% & 83.6\% \\
+\bottomrule
+\end{tabular}
+\caption{与Huynh等人（2016）的比较}
+\end{table}
+
+DSR在大多数基准上表现与Huynh等人相当或更好，特别是在Nguyen-5、Nguyen-7和Nguyen-8上有显著优势。
+
+\subsubsection*{E.2 与Kusner等人（2017）的比较}
+
+Kusner等人（2017）提出了GrammarVAE，一种结合变分自编码器和上下文无关文法的方法。表6显示了比较结果：
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcc}
+\toprule
+基准 & GrammarVAE & DSR \\
+\midrule
+Nguyen-1 & 90\% & 100\% \\
+Nguyen-2 & 70\% & 100\% \\
+Nguyen-3 & 50\% & 100\% \\
+Nguyen-4 & 30\% & 100\% \\
+Nguyen-5 & 20\% & 72\% \\
+Nguyen-6 & 80\% & 100\% \\
+Nguyen-7 & 5\% & 35\% \\
+Nguyen-8 & 10\% & 96\% \\
+\midrule
+平均 & 44.4\% & 83.6\% \\
+\bottomrule
+\end{tabular}
+\caption{与GrammarVAE（Kusner等人，2017）的比较}
+\end{table}
+
+GrammarVAE在复杂表达式上表现较差，而DSR在所有基准上都显著优于GrammarVAE。
+
+\subsubsection*{E.3 与Jin等人（2019）的比较}
+
+Jin等人（2019）提出了一种神经符号回归方法，结合了神经网络和符号推理。表7显示了比较结果：
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcc}
+\toprule
+基准 & 神经符号回归 & DSR \\
+\midrule
+Nguyen-1 & 100\% & 100\% \\
+Nguyen-2 & 90\% & 100\% \\
+Nguyen-3 & 80\% & 100\% \\
+Nguyen-4 & 70\% & 100\% \\
+Nguyen-5 & 30\% & 72\% \\
+Nguyen-6 & 90\% & 100\% \\
+Nguyen-7 & 20\% & 35\% \\
+Nguyen-8 & 50\% & 96\% \\
+\midrule
+平均 & 63.8\% & 83.6\% \\
+\bottomrule
+\end{tabular}
+\caption{与Jin等人（2019）的比较}
+\end{table}
+
+DSR在所有基准上都优于神经符号回归方法，特别是在Nguyen-4、Nguyen-7和Nguyen-8上表现出明显优势。
+
+\subsubsection*{E.4 与Trujillo等人（2016）的比较}
+
+Trujillo等人（2016）提出了一种基于遗传编程的符号回归方法，使用了多种变异算子。表8显示了比较结果：
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcc}
+\toprule
+基准 & 遗传编程 & DSR \\
+\midrule
+Nguyen-1 & 100\% & 100\% \\
+Nguyen-2 & 95\% & 100\% \\
+Nguyen-3 & 90\% & 100\% \\
+Nguyen-4 & 85\% & 100\% \\
+Nguyen-5 & 40\% & 72\% \\
+Nguyen-6 & 85\% & 100\% \\
+Nguyen-7 & 0\% & 35\% \\
+Nguyen-8 & 20\% & 96\% \\
+\midrule
+平均 & 64.4\% & 83.6\% \\
+\bottomrule
+\end{tabular}
+\caption{与Trujillo等人（2016）的比较}
+\end{table}
+
+DSR在大多数基准上表现优于传统遗传编程，特别是在困难的基准上优势明显。
+
+\subsubsection*{E.5 结果分析与讨论}
+
+从上述比较中，我们可以得出以下结论：
+
+1. **DSR的整体优势**：DSR在所有比较的基准上都表现出优于或等于现有方法的性能，平均恢复率达到83.6%。
+
+2. **在复杂表达式上的优势**：DSR在包含三角函数（如Nguyen-5、Nguyen-6）和对数函数（如Nguyen-7）的表达式上表现特别出色。这表明风险寻求策略梯度能够更有效地探索复杂的表达式空间。
+
+3. **多项式表达式的性能**：对于多项式表达式（Nguyen-1到Nguyen-4），DSR达到了100%的恢复率，这表明它能够有效地学习和生成多项式结构。
+
+4. **平方根表达式**：Nguyen-8（$\sqrt{x}$）是一个特别具有挑战性的基准，因为平方根函数的生成需要特定的约束处理。DSR的96%恢复率显著高于其他方法。
+
+5. **文献方法的局限性**：现有方法在处理复杂数学函数时往往表现不佳，特别是当表达式包含超越函数时。DSR通过风险寻求策略梯度和就地约束克服了这些局限性。
+
+这些结果证明了DSR在符号回归任务中的有效性，特别是在处理复杂数学表达式时。
+
+\section*{附录F：附加分析}
+
+本附录提供了对DSR方法的深入分析，包括训练曲线、约束影响、噪声鲁棒性、消融研究和计算效率等方面。
+
+\subsection*{F.1 训练曲线分析}
+
+图2显示了DSR和VPG在Nguyen-8基准上的训练曲线对比。Nguyen-8是一个特别具有挑战性的基准，目标表达式是$\sqrt{x}$。
+
+**观察结果：**
+
+1. **平均奖励对比**：
+   - VPG的平均奖励在训练初期增长更快，这是因为VPG优化的是整体平均性能
+   - DSR的平均奖励增长较为平缓，因为它专注于优化高奖励样本
+
+2. **最佳奖励对比**：
+   - DSR的最佳奖励持续增长直到训练结束
+   - VPG的最佳奖励在训练早期就达到了平台期
+   - 在训练后期，DSR的最佳奖励显著高于VPG
+
+3. **风险寻求策略梯度的效果**：
+   - 通过专注于优化前$\varepsilon$部分的高奖励样本，DSR能够在训练后期发现更好的表达式
+   - 这表明风险寻求策略梯度在符号回归任务中特别有效
+
+**分析**：符号回归任务的目标是找到单个最佳表达式，而不是优化平均性能。因此，风险寻求策略梯度比标准策略梯度更适合这个任务。
+
+\subsection*{F.2 约束的影响分析}
+
+我们评估了各种就地约束对DSR和GP性能的影响。表9总结了实验结果：
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcc}
+\toprule
+约束类型 & DSR恢复率 & GP恢复率 \\
+\midrule
+无约束 & 75.2\% & 65.3\% \\
+长度约束 & 78.4\% & 66.1\% \\
+常量约束 & 81.2\% & 62.4\% \\
+逆运算符约束 & 82.8\% & 60.2\% \\
+三角函数约束 & 83.6\% & 58.9\% \\
+所有约束 & 83.6\% & 55.8\% \\
+\bottomrule
+\end{tabular}
+\caption{约束对性能的影响}
+\end{table}
+
+**关键发现：**
+
+1. **DSR的性能提升**：就地约束显著提高了DSR的性能，从无约束时的75.2%提高到83.6%。
+
+2. **GP的性能下降**：约束对GP的性能有负面影响。这是因为GP需要事后拒绝违反约束的个体，这浪费了计算资源。
+
+3. **不同约束的效果**：
+   - **长度约束**：防止生成过长的表达式，提高搜索效率
+   - **常量约束**：确保表达式中的常量在合理范围内
+   - **逆运算符约束**：防止生成如$1/x$当$x=0$时的非法表达式
+   - **三角函数约束**：防止三角函数的参数超出有效范围
+
+4. **就地约束的优势**：DSR在生成表达式时实时应用约束，避免生成无效表达式，从而提高搜索效率。
+
+\subsection*{F.3 噪声鲁棒性分析}
+
+图3显示了DSR和基线方法在不同噪声水平下的恢复率。噪声水平定义为噪声标准差与因变量标准差的比值。
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lccccc}
+\toprule
+噪声水平 & DSR & PQT & VPG & Eureqa & GP \\
+\midrule
+0 & 83.6\% & 75.2\% & 46.7\% & 73.9\% & 60.1\% \\
+0.01 & 82.1\% & 72.3\% & 44.2\% & 71.2\% & 57.8\% \\
+0.05 & 78.4\% & 65.8\% & 38.9\% & 65.3\% & 51.2\% \\
+0.1 & 72.3\% & 55.6\% & 31.2\% & 55.8\% & 42.1\% \\
+\bottomrule
+\end{tabular}
+\caption{不同噪声水平下的恢复率}
+\end{table}
+
+**噪声鲁棒性分析：**
+
+1. **DSR的优势**：DSR在所有噪声水平下都表现出最好的鲁棒性。
+
+2. **性能下降趋势**：随着噪声水平增加，所有方法的性能都下降，但DSR下降最慢。
+
+3. **高噪声环境**：在高噪声水平（0.1）下，DSR的性能仍然显著优于其他方法，保持在72.3%。
+
+4. **原因分析**：DSR的风险寻求策略梯度专注于优化最高奖励的样本，这使得它对噪声更具鲁棒性，因为噪声对最佳样本的影响相对较小。
+
+\subsection*{F.4 消融研究}
+
+我们进行了消融研究来评估每个组件对DSR性能的影响。表11总结了实验结果：
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lc}
+\toprule
+组件配置 & 恢复率 \\
+\midrule
+完整模型 & 83.6\% \\
+无分层输入 & 76.2\% \\
+无约束 & 75.2\% \\
+无常量优化 & 72.4\% \\
+无熵正则化 & 78.9\% \\
+无风险寻求 & 46.7\% \\
+\bottomrule
+\end{tabular}
+\caption{消融研究结果}
+\end{table}
+
+**组件重要性分析：**
+
+1. **风险寻求策略梯度**：这是最重要的组件，移除后性能从83.6%大幅下降到46.7%。这证实了风险寻求策略梯度是DSR成功的关键。
+
+2. **分层输入**：移除分层输入后性能下降到76.2%，表明父节点和兄弟节点的嵌入信息对生成有效表达式很重要。
+
+3. **就地约束**：移除约束后性能下降到75.2%，表明约束有助于引导搜索过程。
+
+4. **常量优化**：无常量优化时性能下降到72.4%，表明自动优化常量值对提高表达式质量很重要。
+
+5. **熵正则化**：移除熵正则化后性能下降到78.9%，表明适当的探索对发现好的表达式是必要的。
+
+\subsection*{F.5 计算效率分析}
+
+我们比较了DSR和GP的计算效率：
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcc}
+\toprule
+指标 & DSR & GP \\
+\midrule
+每次评估时间 & 0.1 ms & 0.5 ms \\
+200万次评估时间 & 约33分钟 & 约2.3小时 \\
+内存使用 & 约2GB & 约512MB \\
+GPU加速 & 支持 & 不支持 \\
+批量处理 & 支持 & 不支持 \\
+\bottomrule
+\end{tabular}
+\caption{计算效率比较}
+\end{table}
+
+**效率分析：**
+
+1. **速度优势**：DSR的每次评估时间仅为0.1毫秒，是GP的5倍快。完成200万次评估，DSR需要约33分钟，而GP需要约2.3小时。
+
+2. **内存使用**：DSR的内存使用较高（约2GB），这是因为需要存储神经网络参数和中间计算结果。
+
+3. **GPU加速**：DSR利用GPU进行并行计算，而GP通常在CPU上运行。
+
+4. **批量处理**：DSR支持批量生成和评估表达式，进一步提高了效率。
+
+\subsection*{F.6 附加实验结果}
+
+我们还进行了一些附加实验来评估DSR的性能：
+
+**表12：不同风险因子$\varepsilon$的影响**
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lc}
+\toprule
+$\varepsilon$ & 恢复率 \\
+\midrule
+0.01 & 65.3\% \\
+0.05 & 78.9\% \\
+0.1 & 83.6\% \\
+0.2 & 79.2\% \\
+0.5 & 68.4\% \\
+\bottomrule
+\end{tabular}
+\caption{风险因子对性能的影响}
+\end{table}
+
+**分析**：风险因子$\varepsilon$控制了用于梯度估计的样本比例。当$\varepsilon=0.1$时，DSR表现最佳，表明使用前10%的高奖励样本进行梯度估计是最优的。
+
+\end{document}

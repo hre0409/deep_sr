@@ -1,0 +1,87 @@
+\documentclass{article}
+\usepackage{CJKutf8}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{geometry}
+\geometry{a4paper, margin=1.25in}
+
+\begin{document}
+\begin{CJK}{UTF8}{gbsn}
+
+\title{深度符号回归：通过风险寻求策略梯度从数据中恢复数学表达式}
+\author{论文翻译与解读}
+\date{}
+
+\maketitle
+
+\begin{abstract}
+本文是对ICLR 2021会议论文\textit{Deep Symbolic Regression: Recovering Mathematical Expressions from Data via Risk-Seeking Policy Gradients}的详细翻译和解读。该论文提出了一种基于深度强化学习的符号回归框架。
+\end{abstract}
+
+\section{论文概述}
+
+本论文由劳伦斯利弗莫尔国家实验室的研究团队发表于ICLR 2021，提出了一种新颖的深度符号回归方法（DSR），主要贡献包括：
+\begin{itemize}
+    \item 利用循环神经网络（RNN）生成数学表达式
+    \item 引入风险寻求策略梯度优化最佳性能而非平均性能
+    \item 在Nguyen基准测试集上显著优于包括Eureqa在内的传统方法
+\end{itemize}
+
+\section{摘要翻译}
+
+\textbf{摘要}\\
+发现描述数据集的潜在数学表达式是人工智能的核心挑战。这就是符号回归问题。尽管最近在训练神经网络解决复杂任务方面取得了进展，但深度学习方法在符号回归中的应用尚未得到充分探索。我们提出了一个利用深度学习进行符号回归的框架，其核心思想很简单：使用大型模型搜索小型模型的空间。
+
+\section{引言}
+
+理解物理系统中变量之间的数学关系是科学过程的一个组成部分。符号回归旨在通过搜索可处理的数学表达式空间来识别这些关系，以最佳拟合数据集。给定数据集$(X, y)$，符号回归旨在识别一个函数$f: \mathbb{R}^n \rightarrow \mathbb{R}$，该函数能最佳拟合数据集。
+
+数学表达式空间在模型结构上是离散的，在模型参数上是连续的，随着表达式长度呈指数增长，这使得符号回归成为一个具有挑战性的机器学习问题。
+
+\section{方法}
+
+\subsection{使用RNN生成表达式}
+
+数学表达式被表示为表达式树，通过前序遍历转换为令牌序列。循环神经网络以自回归方式生成这些序列。表达式$\tau$的概率为：
+\[
+p(\tau | \theta) = \prod_{i=1}^{|\tau|} p(\tau_i | \tau_{1:(i-1)}; \theta)
+\]
+
+为了捕获层次信息，RNN接收父节点和兄弟节点作为输入。
+
+\subsection{风险寻求策略梯度}
+
+标准策略梯度优化期望奖励，但符号回归需要优化最佳性能。风险寻求目标为：
+\[
+J_{\text{risk}}(\theta; \varepsilon) = \mathbb{E}[R(\tau) | R(\tau) \geq R_\varepsilon(\theta)]
+\]
+
+其中$R_\varepsilon(\theta)$是奖励分布的$(1-\varepsilon)$分位数。
+
+\section{实验结果}
+
+DSR在Nguyen基准测试集（12个表达式）上进行了评估。结果表明：
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lc}
+\toprule
+方法 & 平均恢复率 \\
+\midrule
+DSR & 83.6\% \\
+PQT & 75.2\% \\
+Eureqa & 73.9\% \\
+GP & 60.1\% \\
+\bottomrule
+\end{tabular}
+\caption{Nguyen基准测试的恢复率}
+\end{table}
+
+DSR在所有基准测试中均优于其他方法，特别是在复杂表达式上表现出色。
+
+\section{结论}
+
+深度符号回归为从数据中发现数学表达式提供了一个强大的框架。风险寻求策略梯度有效地解决了"期望问题"，在优化任务中最重要的是最佳性能。该框架可扩展到其他领域，包括神经架构搜索和分子优化。
+
+\end{CJK}
+\end{document}
