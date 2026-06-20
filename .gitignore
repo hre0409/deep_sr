@@ -8,6 +8,7 @@ __pycache__/
 
 # Build, test, and generated outputs
 test_results/
+training_results.txt
 *.aux
 *.log
 *.out
@@ -21,6 +22,17 @@ aclImdb/
 *.pt
 *.tar.gz
 *.zip
+
+# Paper, translation, and reference artifacts
+deep_sr_*.pdf
+deep_sr_*.tex
+deep_symbolic_regression_*.pdf
+deep_symbolic_regression_*.txt
+deep_symbolic_regression_*.tex
+
+# IMDB experiment files
+imdb_*.py
+simple_imdb_rnn.py
 
 # Editor and OS files
 .vscode/
